@@ -1,0 +1,444 @@
+# ==============================================================================
+# CONFIGURACIÓN PRINCIPAL DEL BOT
+# ==============================================================================
+# Este archivo SÍ se versiona en git. Por eso NO contiene ningún secreto ni
+# número de cuenta: todo lo sensible se referencia como ${VARIABLE} y se
+# resuelve desde .env al cargar (ver src/config.py).
+#
+# Sintaxis soportada por el cargador:
+#   ${VAR}            -> obligatoria (si falta, el arranque falla)
+#   ${VAR:-default}   -> opcional, con valor por defecto
+# ==============================================================================
+
+general:
+  # Zona horaria de MERCADO. Toda la lógica real de scheduling se calcula aquí.
+  market_timezone: "${MARKET_TIMEZONE:-America/New_York}"
+  # Zona horaria del USUARIO. Solo para mostrar horas en Telegram y logs.
+  user_timezone: "${USER_TIMEZONE:-Etc/GMT+6}"
+  user_location: "zona del usuario (UTC−6, sin horario de verano)"
+
+  # ÚNICA declaración del nombre del container. Todos los módulos que lo
+  # necesiten (health_check.py incluido) lo leen de aquí, nunca lo hardcodean.
+  # Confirmado con: docker ps --format "{{.Names}}"
+  docker_container_name: "ib-docker-ib-gateway-1"
+
+  log_level: "${LOG_LEVEL:-INFO}"
+  log_directory: "logs"
+
+
+interactive_brokers:
+  host: "127.0.0.1"
+  # Puerto ÚNICO 4001 (imagen Docker estilo gnzsnz). Sirve tanto para paper
+  # como para live: depende de qué cuenta esté logueada en IBGateway.
+  # NO es 7497 (ese sería TWS de escritorio).
+  port: 4001
+  client_id: 1
+  connect_timeout_seconds: 20
+
+  # LÍMITE DE ESPERA de las peticiones que aguardan respuesta de IB.
+  #
+  # Los métodos síncronos de ib_insync que esperan al servidor NO tienen
+  # timeout: corren el bucle de eventos hasta que llega la respuesta. Si no
+  # llega nunca, el hilo principal se queda ahí para siempre. El 21/08/2026 eso
+  # dejó al bot 11 horas bloqueado con una posición abierta, con el proceso
+  # vivo y `systemctl status` dando todo por bueno.
+  #
+  # 30 s es holgado: calificar un contrato tarda menos de un segundo cuando IB
+  # responde. El valor no busca ajustar la latencia normal, sino poner un techo
+  # a lo anormal.
+  request_timeout_seconds: 30
+
+  # El histórico va aparte porque transfiere mucho más y porque IB aplica
+  # limitación de ritmo a estas peticiones: 6 meses de velas diarias puede
+  # tardar bastante más que una petición normal sin que nada vaya mal.
+  historical_data_timeout_seconds: 60
+
+  # Minutos de sesión caída antes de mandar una alerta CRÍTICA a Telegram.
+  # No es cero a propósito: IBGateway se reinicia todos los días (medido en
+  # producción: 23:45 UTC, 19:45 NY en verano y 18:45 en invierno; M-63) y los
+  # servidores de IB hacen el suyo
+  # sobre las 00:05. Alertar en cada caída producía una alerta crítica diaria
+  # que no pedía ninguna acción, y una alerta que siempre se ignora deja de
+  # leerse. Se puede esperar porque las protecciones GTC+OCA viven en los
+  # servidores de IB, no en el bot: una posición abierta sigue protegida.
+  disconnect_alert_minutes: 10
+
+  paper:
+    ib_login_username: "${IB_PAPER_USERNAME}"
+    account_number: "${IB_PAPER_ACCOUNT}"
+  live:
+    ib_login_username: "${IB_LIVE_USERNAME:-}"
+    account_number: "${IB_LIVE_ACCOUNT:-}"
+
+  trading_mode: "${TRADING_MODE:-paper}"
+
+  # Validación cruzada de cuenta: compara el account_number realmente conectado
+  # en IBGateway contra el esperado según trading_mode.
+  validate_account_on_startup: true    # discrepancia -> el bot NO arranca
+  validate_account_on_reconnect: true  # discrepancia -> "pausado_por_discrepancia_cuenta"
+
+  # TIF (Time In Force) DIFERENCIADO. Ver docs/ORDER_MANAGEMENT_GUIDE.md.
+  order_time_in_force_entry: "DAY"   # SOLO la orden padre (entrada)
+  order_time_in_force_exit: "GTC"    # stop-loss y profit target: NUNCA expiran
+
+  # Vínculo OCA entre stop-loss y profit target. NUNCA poner en false:
+  # sin OCA, si el target se ejecuta primero, el stop queda huérfano y puede
+  # abrir una posición CORTA no intencional.
+  use_oca_bracket_orders: true
+
+  # Segundos a esperar tras enviar la entrada antes de verificar el fill.
+  order_fill_poll_seconds: 2
+  order_fill_timeout_seconds: 60
+
+  # CONFIRMACIÓN DE CANCELACIÓN de las patas de protección, antes de vender.
+  #
+  # `IB.cancelOrder` marca la orden como `PendingCancel` de forma síncrona y
+  # vuelve; la confirmación de IB llega después, por el bucle de eventos. Quien
+  # clasifique en ese instante ve `PendingCancel` —que NO es terminal— y cuenta
+  # la pata como viva. El 11/09/2026 eso abortó la venta de NVDA y disparó la
+  # restauración del bracket que acabó cerrando la posición a 218.87.
+  #
+  # Por qué hay plazo y no una espera indefinida: al otro lado hay una persona
+  # esperando en Telegram con la posición abierta, e IB puede no contestar nunca
+  # (el 21/08/2026 una espera sin techo dejó al bot 11 horas bloqueado con
+  # capital fuera). 10 s es holgado —una confirmación de cancelación llega en
+  # decenas de milisegundos cuando IB responde— y el valor no busca ajustar la
+  # latencia normal, sino poner techo a lo anormal.
+  #
+  # Vencido el plazo, lo que siga en `PendingCancel` se cuenta VIVO: no vender
+  # es recuperable, vender con una pata capaz de llenarse deja la cuenta CORTA.
+  cancel_confirmation_timeout_seconds: 10
+  cancel_confirmation_poll_seconds: 0.5
+
+  # Tipo de dato de mercado que se pide a IB (reqMarketDataType).
+  #   1 = en vivo        (requiere suscripción de pago)
+  #   2 = congelado      (última foto de la sesión cerrada)
+  #   3 = diferido       (~15 min de retraso, gratuito)
+  #   4 = diferido y congelado
+  #
+  # Hay que pedirlo explícitamente. Sin esto, una cuenta sin suscripción de
+  # tiempo real no recibe NINGÚN precio: IB responde "Error 10089 ... Delayed
+  # market data is available" y se queda esperando a que se lo pidan. Medido en
+  # producción: el pre-market del lunes 17/08 corrió entero sin un solo precio.
+  #
+  # Con suscripción de pago, IB devuelve "en vivo" aunque aquí ponga 3.
+  market_data_type: 3
+
+  # (El permiso para ejecutar con precio diferido vive en risk_config.yaml,
+  #  sección order_execution: es una política de riesgo, no de conexión.)
+
+  # Margen sobre el precio de referencia al construir la orden límite de
+  # entrada. Sin margen, una orden límite exacta al último precio casi nunca
+  # se llena; con demasiado margen se paga de más. 0.3% es un punto medio
+  # razonable para NVDA, que se mueve más de 1% intradía con frecuencia.
+  entry_limit_slippage_pct: 0.003
+
+  # Margen a usar cuando el precio de referencia NO es en vivo (diferido o
+  # congelado). NO sustituye al de arriba: se elige uno u otro en cada entrada
+  # según lo que IB haya servido, así que al recuperar el dato en vivo se
+  # vuelve solo al 0,3 % sin tocar nada.
+  #
+  # De dónde sale el 0,6 % (medido, no estimado — scripts/medir_deriva_15min.py,
+  # 520 barras de 15 min por símbolo, 20 días, solo horario regular):
+  #
+  #   movimiento AL ALZA en 15 min   p50     p75     p90     p95     p99
+  #   NVDA                           0,15%   0,30%   0,57%   0,80%   1,48%
+  #   TTWO                           0,17%   0,32%   0,60%   0,85%   1,45%
+  #
+  # El 0,3 % actual solo cubre el p75: una de cada cuatro entradas no se
+  # llenaría. 0,6 % cubre el p90 de ambos símbolos.
+  #
+  # Por qué no más: el límite es un TECHO, no el precio de ejecución — una
+  # orden marketable se llena al precio de mercado, así que ampliarlo sube la
+  # probabilidad de llenado sin encarecer el caso normal. Lo que sí crece es el
+  # PEOR caso. Desde el 12/10/2026 (M-33) el tamaño se calcula desde ese peor
+  # llenado (referencia x 1,006), así que el margen YA NO infla el riesgo: el
+  # 0,5% por operación es un techo, se llene donde se llene. Lo que cuesta un
+  # margen más ancho es tamaño: con el stop más ceñido (1,5%), un 0,6% hace la
+  # posición ~30% más chica que si se llenara en la referencia. (Hasta el 27/10
+  # este comentario hablaba de "2% → 2,8%", del sizing y el riesgo anteriores.)
+  #
+  # El desfase real de cada entrada queda registrado en la bitácora
+  # (`slippage_pct`), así que esto se podrá recalibrar con datos propios en
+  # lugar de con percentiles históricos.
+  entry_limit_slippage_delayed_pct: 0.006
+
+  # Antigüedad NOMINAL que IB atribuye a sus datos diferidos. No se puede medir
+  # desde la API, así que en la bitácora se registra siempre como estimación.
+  delayed_data_lag_seconds: 900
+
+
+claude_api:
+  primary_model: "opus"
+  primary_model_string: "claude-opus-5"
+  monitoring_model: "haiku"
+  monitoring_model_string: "claude-haiku-4-5-20251001"
+
+  monitoring_interval_minutes: 30
+  critical_news_interval_minutes: 10
+  critical_news_alert_duration_hours: 2
+
+  # Presupuesto mensual y umbrales de degradación progresiva.
+  max_monthly_spend_usd: 15
+  alert_at_percent: 80
+  degraded_mode_at_percent: 95   # a partir de aquí: solo Haiku, nunca Opus
+  hard_stop_at_percent: 100      # a partir de aquí: cero llamadas a Claude
+
+  # Manejo de fallos (timeout / respuesta malformada / rate limit).
+  request_timeout_seconds: 60
+  max_retries: 2
+  retry_backoff_seconds: 5
+  max_output_tokens: 1500
+
+  # Tarifas usadas por el estimador local de gasto (dólares por millón de
+  # tokens). El freno de presupuesto de risk_manager.py se basa en estos
+  # números, así que si están desactualizados el freno se disparará antes o
+  # después de lo debido.
+  #
+  # ⚠️ VERIFICAR contra https://www.anthropic.com/pricing antes de confiar en
+  # el cálculo, y actualizar aquí si cambian. No es un secreto ni algo que
+  # dependa del entorno, por eso vive en config.yaml y no en .env.
+  pricing_usd_per_million_tokens:
+    opus:
+      input: 5.00
+      output: 25.00
+      cache_write: 6.25
+      cache_read: 0.50
+    haiku:
+      input: 1.00
+      output: 5.00
+      cache_write: 1.25
+      cache_read: 0.10
+
+  # ------------------------------------------------------------------------
+  # Consultas manuales por Telegram (/pregunta y /analiza)
+  # ------------------------------------------------------------------------
+  # Dos comandos para preguntarle a Claude fuera de los ciclos de trading:
+  # `/pregunta <texto>` para dudas generales, y `/analiza <SÍMBOLO>` para un
+  # símbolo que NO está en el universo del bot.
+  #
+  # LO QUE NUNCA PRODUCEN: un objeto `Recomendacion`. La respuesta es texto y
+  # nada más. No se guarda en el estado, `/execute` no la ve, y no pasa por
+  # confluencia, PDT, psicología, dimensionamiento ni prevención de apilamiento.
+  # Un símbolo fuera de symbols_config.yaml el bot NO PUEDE operarlo, ni con
+  # aprobación manual. Si esto llegara a generar recomendaciones, sería una
+  # ventana al lado de todas las puertas que el sistema tiene puestas.
+  manual_queries:
+    enabled: true
+
+    # SUB-PRESUPUESTO PROPIO, y es la restricción más importante de todo el
+    # bloque. El contador de gasto es UNO y su estado degrada el camino de
+    # trading: al 95% el bot deja de usar Opus, al 100% deja de llamar. Sin este
+    # tope, una tarde de curiosidad empujaría el contador y el ciclo del lunes
+    # decidiría con Haiku en vez de Opus SIN NINGÚN ERROR EN EL LOG.
+    #
+    # El gasto de una consulta se acumula en los DOS contadores: el global,
+    # porque el dinero es real y Anthropic lo cobra, y este, que es el que corta
+    # antes de que las entradas se queden sin cupo.
+    max_monthly_spend_usd: 3.0
+
+    # Tope diario de consultas y enfriamiento entre ellas.
+    max_queries_per_day: 10
+    cooldown_seconds: 60
+
+    # Longitud máxima del texto de /pregunta. Acota el gasto de entrada.
+    max_question_chars: 500
+
+    # SIEMPRE Haiku, nunca Opus, y sin escalamiento. Haiku cuesta $1/$5 por
+    # millón contra $5/$25 de Opus: cinco veces menos. El escalamiento
+    # automático existe para decisiones con dinero detrás, no para curiosidad.
+    model: "haiku"
+    max_output_tokens: 800
+
+    # Un símbolo fuera del universo no tiene parámetros de indicadores propios,
+    # así que se le prestan los de este. Se declara explícitamente en vez de
+    # caer en un valor por defecto accidental: para una acción con otra
+    # volatilidad, un RSI y unas Bollinger calibradas para NVDA descolocan la
+    # lectura, y la respuesta tiene que advertirlo.
+    reference_symbol_for_indicators: "NVDA"
+
+
+cost_optimization:
+  local_filter_before_ai_call: true
+  min_price_change_pct_to_trigger: 1.5
+  consolidate_symbols_in_one_call: true
+  monitor_only_open_positions: true
+  enable_prompt_caching: true
+  response_format: "compact_json"
+
+  # ------------------------------------------------------------------------
+  # No preguntar por una entrada que el sistema no tomaría
+  # ------------------------------------------------------------------------
+  # Hasta el 05/10/2026 el ciclo de entrada llamaba a Claude SIEMPRE, también
+  # con 0 de 5 indicadores alcistas. El docstring del filtro lo decía: "un ciclo
+  # de entrada siempre justifica una llamada". Pero el sistema aplica su propio
+  # umbral POR ENCIMA del criterio del modelo, así que una respuesta de COMPRAR
+  # por debajo del umbral se descarta igual — y por debajo del umbral Claude
+  # nunca ha dicho COMPRAR.
+  #
+  # MEDIDO: 45 análisis con confluencia menor que el umbral, CERO compras. 32 en
+  # los logs del 27/09/2026 y 13 más en la bitácora del 03/10. Ni una excepción.
+  #
+  # Ahorro proyectado: 7,8 llamadas de 16 por semana, el 49%. Son $1,76 al mes.
+  #
+  # EL DINERO NO ES LA RAZÓN, y conviene no engañarse: el presupuesto es de $15
+  # y hoy se gastan $0,64, así que ahorrar $1,76 sobre $14 sin usar no cambia
+  # nada. Las razones reales son que no preguntar algo cuya respuesta se
+  # descarta es simplemente correcto, y que el ciclo termina antes. Como el
+  # ahorro no importa, no hay motivo para apretarlo a costa de la evidencia.
+  #
+  # NO aplica cuando hay posición abierta. Ahí el análisis es de tipo "mantener
+  # o ajustar", y una confluencia baja en algo que ya tienes es justo cuando más
+  # vale el criterio de Claude.
+  skip_ai_call_below_confluence: true
+
+  # MUESTRA DE CONTROL, y es la parte importante de este bloque.
+  #
+  # Las 45 observaciones que justifican el filtro existen porque se llamaba. Al
+  # cerrar la puerta se corta la fuente de datos que prueba que la puerta es
+  # segura: si cambiara el modelo, el prompt o el comportamiento del mercado,
+  # nunca nos enteraríamos y el filtro se volvería autojustificante.
+  #
+  # Así que 1 de cada N análisis por debajo del umbral se llama IGUAL, y su
+  # veredicto queda en la bitácora.
+  #
+  # N=5 y no 10 justamente porque el ahorro no importa. Con ~8,6 análisis bajos
+  # por semana, 1 de cada 5 son ~1,7 llamadas semanales, $0,40 al mes, y unos 90
+  # veredictos al año — el doble de evidencia que 1 de cada 10 por $0,20 más
+  # sobre un presupuesto con $14 sin usar. Preservar la evidencia vale más que
+  # el ahorro que la pagaría.
+  #
+  # El muestreo es DETERMINISTA —hash de símbolo y fecha— no aleatorio: así es
+  # reproducible, no necesita guardar estado, y un test puede fijarlo. Con un
+  # RNG, dos pasadas del mismo ciclo podrían decidir distinto sin motivo.
+  #
+  # Ponerlo en 0 desactiva la muestra. No se recomienda: deja el filtro sin
+  # forma de detectar que dejó de ser cierto, y un filtro que no puede
+  # equivocarse a la vista es un filtro autojustificante.
+  ai_call_sample_rate_below_confluence: 5
+
+
+news_source:
+  provider: "finnhub"
+  real_time: true
+  weekend_passive_logging: true
+  lookback_hours: 48
+  max_articles_per_symbol: 15
+
+
+# Sin secciones `risk_management` ni `symbols` desde el 27/10/2026 (M-66): eran
+# obligatorias y se cargaban, pero ningún módulo las leía, y decían cosas que ya
+# no gobernaban (risk_per_trade 0.02, solo NVDA y TTWO). El riesgo vive en
+# config/risk_config.yaml y el universo en config/symbols_config.yaml.
+
+
+scheduling:
+  # TODAS estas horas se interpretan en general.market_timezone (New York).
+  market_open: "09:30"
+  market_close: "16:00"
+
+  # Pre-análisis del viernes: 15:00 NY, una hora antes del cierre.
+  # Deja margen real para aprobar con /execute y que la orden TIF=DAY
+  # alcance a llenarse el mismo viernes.
+  friday_preanalysis_time: "15:00"
+
+  # Pre-market del lunes.
+  monday_premarket_time: "08:20"
+
+  # Cancelación del remanente no llenado de órdenes de entrada TIF=DAY.
+  # Se corre poco antes del cierre para dejar constancia explícita, aunque IB
+  # también cancela DAY por su cuenta al cierre.
+  entry_remainder_cleanup_time: "15:58"
+
+
+health_check:
+  check_interval_minutes: 1
+  sunday_window_start: "15:00"   # hora de mercado (NY)
+  sunday_window_end: "17:00"     # hora de mercado (NY)
+  critical_alert_after_hours: 24
+
+  # CUÁNTO TIENE QUE DURAR UNA DESCONEXIÓN PARA MERECER UN AVISO.
+  #
+  # IBGateway se reinicia solo a las 23:45 UTC casi todos los días. El container
+  # pasa un minuto en 'Restarting' y el puerto 4001 rechaza conexiones durante
+  # ese rato. El 07/09/2026 el muestreo cayó justo dentro de esa ventana y salió
+  # una alerta CRÍTICA de "DESCONEXIÓN INESPERADA" por algo que se resolvió solo
+  # 61 segundos después.
+  #
+  # Es el mismo criterio que ya usa el bot con `disconnect_alert_minutes`:
+  # distinguir el evento del evento que NO se resuelve. Esperar no expone
+  # capital — el stop y el target son órdenes GTC que viven en los servidores de
+  # IB, no en el bot, y siguen protegiendo aunque el bot esté desconectado.
+  alert_after_minutes: 10
+
+  # VIGILANCIA DEL BUCLE PRINCIPAL (latido).
+  #
+  # El 21/08/2026 el bucle se quedó bloqueado 11 horas con una posición abierta.
+  # El proceso seguía vivo, `systemctl status` decía `active (running)`, el
+  # container y el socket estaban perfectamente — y el bot no hacía nada: ni
+  # monitoreo, ni tareas, ni comandos de Telegram. Nada de lo que se vigilaba
+  # entonces podía distinguir "vivo" de "vivo pero colgado".
+  #
+  # Cada cuánto escribe el bucle su marca de vida. No en cada vuelta: el bucle
+  # gira una vez por segundo y el umbral se mide en minutos, así que escribir
+  # siempre serían ~86 400 escrituras diarias sin ganar resolución útil.
+  heartbeat_write_interval_seconds: 15
+
+  # Antigüedad del latido a partir de la cual se alerta. Holgadamente por
+  # encima de lo que tarda un `systemctl restart`, para que un reinicio normal
+  # no dispare una falsa alarma.
+  heartbeat_stale_alert_minutes: 5
+  socket_timeout_seconds: 5
+  docker_command_timeout_seconds: 10
+  max_disconnection_history: 50
+  # docker_container_name se lee de general.docker_container_name
+
+
+performance_reporting:
+  weekly_report_enabled: true
+  weekly_report_day: "sunday"
+  weekly_report_time: "18:00"    # hora de mercado (NY)
+  # Sin baseline ni alerta de win rate desde el 27/10/2026 (M-66): lo esperado
+  # sale de config/risk_config.yaml (dolor_esperado y el ratio).
+
+
+telegram:
+  bot_token: "${TELEGRAM_BOT_TOKEN}"
+  authorized_chat_id: "${TELEGRAM_CHAT_ID}"
+  emergency_kill_switch_enabled: true
+  log_unauthorized_attempts: true
+  # Cada cuántos minutos se repite una alerta crítica no reconocida
+  # (protección desprotegida, discrepancia de cuenta).
+  critical_alert_repeat_minutes: 5
+
+  # VENTANA DE LA CONFIRMACIÓN DE /cerrar.
+  #
+  # /cerrar NVDA liquida cientos de miles de dólares de exposición con un
+  # mensaje. La confirmación en dos pasos cuesta ~5 segundos y hace imposible el
+  # dedazo. Corta a propósito: una autorización para liquidar no debe quedarse
+  # armada mientras te distraes.
+  close_confirmation_seconds: 60
+
+
+state_files:
+  # Archivos SEPARADOS a propósito, para evitar condiciones de carrera entre
+  # trading-bot.service y health-check.service escribiendo a la vez.
+  trading_state: "state/trading_state.json"        # exclusivo de trading-bot.service
+  connection_state: "state/connection_status.json" # exclusivo de health-check.service
+  # Latido del bucle principal. Lo ESCRIBE trading-bot.service y solo lo LEE
+  # health-check.service: un proceso colgado no puede detectarse a sí mismo.
+  heartbeat: "state/bot_heartbeat.json"
+  trade_journal: "state/trade_journal.jsonl"
+  api_spend: "state/claude_api_spend.json"
+  cache_directory: "state/cache"
+  # Libro sombra: qué habría hecho el camino mecánico, sin ejecutar nada.
+  # Archivo PROPIO y no una clave dentro de trading_state.json: ese es el estado
+  # del que depende el bot para proteger posiciones abiertas, y esto es
+  # medición. Un libro corrupto no debe poder bloquear una orden.
+  libro_sombra: "state/libro_sombra.json"
+  # Archivo SEPARADO del base a propósito. El libro base lleva muestra
+  # acumulada desde el 01/10/2026 y no hay que perturbarla; además, dos
+  # poblaciones en un mismo archivo son una invitación a promediarlas, y estas
+  # dos NO son comparables entre sí operación a operación: la variante tiene
+  # menos señales por construcción.
+  libro_sombra_variante: "state/libro_sombra_variante.json"

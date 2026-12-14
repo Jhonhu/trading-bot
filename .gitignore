@@ -1,0 +1,55 @@
+# ═══════════════════════════════════════════════════
+# CREDENCIALES Y CONFIGURACIÓN SENSIBLE (nunca subir)
+# ═══════════════════════════════════════════════════
+.env
+.env.local
+*.pem
+*.key
+
+# ═══════════════════════════════════════════════════
+# ENTORNO VIRTUAL DE PYTHON
+# ═══════════════════════════════════════════════════
+venv/
+env/
+__pycache__/
+*.pyc
+
+# ═══════════════════════════════════════════════════
+# LOGS Y DATOS GENERADOS POR EL BOT
+# ═══════════════════════════════════════════════════
+logs/
+*.log
+trading_journal.csv
+compliance_reports/
+
+# Todo el directorio de estado, no solo connection_status.json.
+# Contiene el número de cuenta enmascarado, el P&L realizado de cada
+# operación, el patrimonio de la cuenta y el gasto de API. Nada de eso
+# debería acabar en un repositorio.
+state/
+!state/.gitkeep
+
+# Datos del estudio, cachés y paquetes de despliegue: viven fuera del repo
+# (en el droplet y en C:\tmp). Preventivo: hoy no hay ninguno en la carpeta.
+datos-estudio*/
+*.tgz
+*.pkl
+
+# Herramientas locales: permisos de Claude Code y planes de superpowers.
+# `.superpowers/` se ignoraba por una regla global de esta máquina, no del repo.
+.claude/settings.local.json
+.superpowers/
+
+# Artefactos de tests
+.pytest_cache/
+.pytest-tmp/
+.coverage
+htmlcov/
+
+# ═══════════════════════════════════════════════════
+# ARCHIVOS DEL SISTEMA / EDITOR
+# ═══════════════════════════════════════════════════
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

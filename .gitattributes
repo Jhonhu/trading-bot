@@ -1,0 +1,19 @@
+# Finales de línea LF en el repositorio Y en la copia de trabajo.
+#
+# El código se despliega a Linux con tar desde la copia de trabajo. Con la
+# conversión por omisión de git en Windows (core.autocrlf), restaurar un archivo
+# desde el repositorio lo dejaría con CRLF, y un script .sh con CRLF no arranca
+# en el droplet ("/bin/bash^M: bad interpreter"). Python lo tolera; bash no.
+* text=auto eol=lf
+
+# Scripts de Windows: CRLF, que es lo que espera PowerShell 5.1.
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+
+# Binarios: nunca se tocan.
+*.png binary
+*.jpg binary
+*.pkl binary
+*.tgz binary
+*.gz binary
+*.zip binary

@@ -1,0 +1,428 @@
+# ==============================================================================
+# CONFIGURACIÓN POR SÍMBOLO
+# ==============================================================================
+# Cada símbolo declara CÓMO se opera (execution_mode) y con qué parámetros
+# técnicos se analiza. El execution_mode es la pieza más importante: define
+# si el bot puede o no tocar el mercado por ese símbolo.
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# PLANTILLAS COMPARTIDAS
+# ------------------------------------------------------------------------------
+# Los 16 símbolos usan los MISMOS parámetros de indicadores, y eso es
+# deliberado: el estudio walk-forward sobre 24 símbolos y 10 años los usó
+# idénticos para todos con resultados consistentes. Ajustarlos por símbolo sin
+# evidencia sería sobreajuste.
+#
+# Vivir en un ancla YAML en vez de copiarse 16 veces tiene un motivo práctico:
+# 16 copias se desincronizan, y una copia distinta pasaría desapercibida porque
+# nada en el log dice con qué parámetros se analizó. Hay un test que verifica
+# que todos los símbolos comparten exactamente estos valores.
+#
+# Para diferenciar un símbolo el día que haya evidencia:
+#   indicadores:
+#     <<: *indicadores_estandar
+#     rsi_periodo: 9
+# ------------------------------------------------------------------------------
+
+indicadores_estandar: &indicadores_estandar
+  rsi_periodo: 14
+  rsi_sobrecompra: 70
+  rsi_sobreventa: 30
+  sma_rapida: 20
+  sma_lenta: 50
+  macd_rapida: 12
+  macd_lenta: 26
+  macd_signal: 9
+  bollinger_periodo: 20
+  bollinger_desviaciones: 2.0
+  volumen_promedio_periodo: 20
+  # Múltiplo del volumen promedio que se considera "volumen inusual".
+  volumen_spike_multiplicador: 1.5
+
+historial_estandar: &historial_estandar
+  # 6 meses son ~126 velas diarias. El analizador exige 55 para calcular todos
+  # los indicadores; con menos devolvería None en silencio y el símbolo no
+  # generaría señales nunca, sin error visible.
+  duracion: "6 M"
+  tamano_vela: "1 day"
+
+filtro_local_estandar: &filtro_local_estandar
+  cambio_precio_pct_minimo: 1.5
+  distancia_a_stop_pct_alerta: 2.0
+  distancia_a_target_pct_alerta: 2.0
+
+
+symbols:
+
+  # ----------------------------------------------------------------------------
+  # NVDA — NVIDIA Corporation
+  # ----------------------------------------------------------------------------
+  NVDA:
+    enabled: true
+    nombre: "NVIDIA Corporation"
+    exchange: "SMART"
+    primary_exchange: "NASDAQ"
+    currency: "USD"
+    sec_type: "STK"
+
+    # FLUJO DE APROBACIÓN: el bot analiza y RECOMIENDA, pero solo ejecuta
+    # después de recibir /execute NVDA por Telegram. El usuario nunca teclea
+    # la orden a mano: solo la aprueba.
+    #
+    # OJO: esto aplica SOLO a la ENTRADA. El monitoreo, el stop-loss y el
+    # profit target de una posición ya abierta son 100% automáticos — la
+    # protección del capital jamás depende de que el usuario esté disponible.
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    sector: "semiconductores"
+    indicadores: *indicadores_estandar
+    # 3/5 le ganó a 4/5 en las 28 elecciones de pliegue del walk-forward.
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+  # ----------------------------------------------------------------------------
+  # TTWO — Take-Two Interactive Software
+  # ----------------------------------------------------------------------------
+  TTWO:
+    # RETIRADO DEL UNIVERSO el 05/10/2026: DIS es 3,1x más líquido en el mismo sector, y sacar TTWO resuelve de paso la doble exposición con el broker secundario.
+    # Se deja declarado y solo deshabilitado: así `symbol_config` sigue
+    # resolviéndolo y el libro sombra puede terminar lo que tenga abierto.
+    enabled: false
+    nombre: "Take-Two Interactive Software, Inc."
+    exchange: "SMART"
+    primary_exchange: "NASDAQ"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "medios_videojuegos"
+
+    # Estuvo en "manual_suggestion_only" porque se operaba a mano en el broker secundario. En ese
+    # modo el bot analizaba y recomendaba SIN poder ejecutar, y sus dos
+    # recomendaciones de agosto de 2026 (247,77 y 246,95) caducaron sin que
+    # nadie pudiera actuar desde el bot.
+    #
+    # OJO si queda posición de TTWO en el broker secundario: el bot no la ve. Su prevención de
+    # apilamiento mira las posiciones de IB más las declaradas con
+    # /ttwo_abierta, así que una posición del broker secundario sin declarar dejaría al bot
+    # abrir otra encima, en otra cuenta y sin saberlo.
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+
+  # ----------------------------------------------------------------------------
+  # AMD — Advanced Micro Devices, Inc.
+  # ----------------------------------------------------------------------------
+  AMD:
+    # RETIRADO DEL UNIVERSO el 05/10/2026: mismo sector que NVDA, que tiene posición real abierta.
+    # Se deja declarado y solo deshabilitado: así `symbol_config` sigue
+    # resolviéndolo y el libro sombra puede terminar lo que tenga abierto.
+    enabled: false
+    nombre: "Advanced Micro Devices, Inc."
+    exchange: "SMART"
+    primary_exchange: "NASDAQ"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "semiconductores"
+
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+  # ----------------------------------------------------------------------------
+  # MSFT — Microsoft Corporation
+  # ----------------------------------------------------------------------------
+  MSFT:
+    enabled: true
+    nombre: "Microsoft Corporation"
+    exchange: "SMART"
+    primary_exchange: "NASDAQ"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "software"
+
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+  # ----------------------------------------------------------------------------
+  # GOOGL — Alphabet Inc. Class A
+  # ----------------------------------------------------------------------------
+  GOOGL:
+    # RETIRADO DEL UNIVERSO el 05/10/2026: mismo sector que MSFT, que tiene posición real abierta.
+    # Se deja declarado y solo deshabilitado: así `symbol_config` sigue
+    # resolviéndolo y el libro sombra puede terminar lo que tenga abierto.
+    enabled: false
+    nombre: "Alphabet Inc. Class A"
+    exchange: "SMART"
+    primary_exchange: "NASDAQ"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "software"
+
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+  # ----------------------------------------------------------------------------
+  # KO — The Coca-Cola Company
+  # ----------------------------------------------------------------------------
+  KO:
+    enabled: true
+    nombre: "The Coca-Cola Company"
+    exchange: "SMART"
+    primary_exchange: "NYSE"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "consumo"
+
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+  # ----------------------------------------------------------------------------
+  # NKE — NIKE, Inc. Class B
+  # ----------------------------------------------------------------------------
+  NKE:
+    # RETIRADO DEL UNIVERSO el 05/10/2026: KO diversifica más en el mismo sector: correlación -0,04 contra el resto frente a 0,17 de NKE.
+    # Se deja declarado y solo deshabilitado: así `symbol_config` sigue
+    # resolviéndolo y el libro sombra puede terminar lo que tenga abierto.
+    enabled: false
+    nombre: "NIKE, Inc. Class B"
+    exchange: "SMART"
+    primary_exchange: "NYSE"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "consumo"
+
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+  # ----------------------------------------------------------------------------
+  # JNJ — Johnson & Johnson
+  # ----------------------------------------------------------------------------
+  JNJ:
+    # RETIRADO DEL UNIVERSO el 05/10/2026: UNH es 2,5x más líquido en el mismo sector.
+    # Se deja declarado y solo deshabilitado: así `symbol_config` sigue
+    # resolviéndolo y el libro sombra puede terminar lo que tenga abierto.
+    enabled: false
+    nombre: "Johnson & Johnson"
+    exchange: "SMART"
+    primary_exchange: "NYSE"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "salud"
+
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+  # ----------------------------------------------------------------------------
+  # UNH — UnitedHealth Group Incorporated
+  # ----------------------------------------------------------------------------
+  UNH:
+    enabled: true
+    nombre: "UnitedHealth Group Incorporated"
+    exchange: "SMART"
+    primary_exchange: "NYSE"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "salud"
+
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+  # ----------------------------------------------------------------------------
+  # JPM — JPMorgan Chase & Co.
+  # ----------------------------------------------------------------------------
+  JPM:
+    enabled: true
+    nombre: "JPMorgan Chase & Co."
+    exchange: "SMART"
+    primary_exchange: "NYSE"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "financiero"
+
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+  # ----------------------------------------------------------------------------
+  # BAC — Bank of America Corporation
+  # ----------------------------------------------------------------------------
+  BAC:
+    # RETIRADO DEL UNIVERSO el 05/10/2026: empate con JPM en liquidez y correlación; JPM gana por comisión, 6x menos a igual riesgo en dólares.
+    # Se deja declarado y solo deshabilitado: así `symbol_config` sigue
+    # resolviéndolo y el libro sombra puede terminar lo que tenga abierto.
+    enabled: false
+    nombre: "Bank of America Corporation"
+    exchange: "SMART"
+    primary_exchange: "NYSE"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "financiero"
+
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+  # ----------------------------------------------------------------------------
+  # XOM — Exxon Mobil Corporation
+  # ----------------------------------------------------------------------------
+  XOM:
+    enabled: true
+    nombre: "Exxon Mobil Corporation"
+    exchange: "SMART"
+    primary_exchange: "NYSE"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "energia"
+
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+  # ----------------------------------------------------------------------------
+  # CVX — Chevron Corporation
+  # ----------------------------------------------------------------------------
+  CVX:
+    # RETIRADO DEL UNIVERSO el 05/10/2026: mismo sector que XOM, que tiene señal sombra viva.
+    # Se deja declarado y solo deshabilitado: así `symbol_config` sigue
+    # resolviéndolo y el libro sombra puede terminar lo que tenga abierto.
+    enabled: false
+    nombre: "Chevron Corporation"
+    exchange: "SMART"
+    primary_exchange: "NYSE"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "energia"
+
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+  # ----------------------------------------------------------------------------
+  # CAT — Caterpillar Inc.
+  # ----------------------------------------------------------------------------
+  CAT:
+    enabled: true
+    nombre: "Caterpillar Inc."
+    exchange: "SMART"
+    primary_exchange: "NYSE"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "industrial"
+
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+  # ----------------------------------------------------------------------------
+  # BA — The Boeing Company
+  # ----------------------------------------------------------------------------
+  BA:
+    # RETIRADO DEL UNIVERSO el 05/10/2026: mismo sector que CAT, que tiene señal sombra viva.
+    # Se deja declarado y solo deshabilitado: así `symbol_config` sigue
+    # resolviéndolo y el libro sombra puede terminar lo que tenga abierto.
+    enabled: false
+    nombre: "The Boeing Company"
+    exchange: "SMART"
+    primary_exchange: "NYSE"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "industrial"
+
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+  # ----------------------------------------------------------------------------
+  # DIS — The Walt Disney Company
+  # ----------------------------------------------------------------------------
+  DIS:
+    enabled: true
+    nombre: "The Walt Disney Company"
+    exchange: "SMART"
+    primary_exchange: "NYSE"
+    currency: "USD"
+    sec_type: "STK"
+    sector: "medios_videojuegos"
+
+    execution_mode: "requires_manual_approval_then_automatic_via_ib"
+    broker: "interactive_brokers"
+
+    indicadores: *indicadores_estandar
+    confluencia_minima_indicadores: 3
+    historial: *historial_estandar
+    filtro_local: *filtro_local_estandar
+
+
+# ------------------------------------------------------------------------------
+# Modos de ejecución válidos (validados en src/config.py al arrancar).
+# Cualquier otro valor hace que el bot se rehúse a iniciar: un typo aquí
+# podría convertir "solo sugerir" en "ejecutar de verdad".
+# ------------------------------------------------------------------------------
+execution_modes_validos:
+  - "requires_manual_approval_then_automatic_via_ib"
+  - "manual_suggestion_only"

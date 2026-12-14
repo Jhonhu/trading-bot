@@ -1,0 +1,710 @@
+# ==============================================================================
+# CONFIGURACIÓN DE GESTIÓN DE RIESGO
+# ==============================================================================
+# Este es el archivo que leen los módulos de src/risk/. Contiene el contrato
+# de riesgo completo, incluyendo los parámetros que NO caben cómodamente en
+# config.yaml.
+#
+# Cada valor lleva un comentario explicando el "por qué" — no solo el "qué".
+# ==============================================================================
+
+capital:
+  # Porcentaje del patrimonio líquido (NetLiquidation de IB) que se arriesga
+  # en UNA sola entrada. "Arriesgar 0,5%" significa: si el stop-loss se ejecuta,
+  # la pérdida es aproximadamente el 0,5% de la cuenta, no que se invierta el
+  # 0,5%.
+  #
+  # Estuvo en 2% mientras el bot operaba dos símbolos, donde casi nunca tenía
+  # más de una posición abierta. Con un universo amplio ese 2% obliga a un tope
+  # de 2 posiciones simultáneas para no rebasar el freno de pérdida diaria, y con
+  # ese tope se rechazaría el 90% de las señales — ampliar el universo no
+  # serviría de nada.
+  #
+  # 0,5% con tope 8 asume el MISMO 4% de riesgo agregado y participa en cuatro
+  # veces más señales. Es un cambio de postura: se cambia concentración por
+  # diversificación. Cada operación mueve la cuenta cuatro veces menos, así que
+  # las ganancias individuales también se diluyen; lo que se gana es que ninguna
+  # operación sola decida el resultado del mes.
+  risk_per_trade: 0.005
+
+  # Cuántas posiciones puede tener abiertas el bot A LA VEZ, contando las
+  # manuales (TTWO en el broker secundario consume riesgo real aunque el bot no la ejecute).
+  #
+  # No existía. Con dos símbolos apenas importaba: el bot no tenía con qué
+  # llenarse. Medido sobre 24 símbolos y 10 años con la configuración actual
+  # (confluencia 3/5, R:B 4.0), el sistema habría tenido 19 o más posiciones
+  # abiertas el 53% de los días y las 24 a la vez el 3% — hasta el 48% del
+  # patrimonio en riesgo simultáneo. El ratio 4.0 alarga el sostenimiento
+  # (mediana 23 días, p90 122), así que la cartera vive llena.
+  #
+  # Los frenos de pérdida agregada actúan DESPUÉS de la pérdida. Este tope actúa
+  # antes de tomar la exposición, que es el único momento en que se puede evitar.
+  #
+  # ACOPLADO a risk_per_trade y a max_daily_loss: tope x risk_per_trade es el
+  # riesgo simultáneo máximo, y si supera max_daily_loss una jornada con todos
+  # los stops saltando rebasa el freno diario. Hay un test que lo verifica:
+  # test_el_tope_es_coherente_con_el_freno_de_perdida_diaria.
+  #
+  #   tope 2 x 2% = 4%   cabe bajo el freno del 5%
+  #   tope 3 x 2% = 6%   NO cabe
+  #
+  # CONTRAPARTIDA: el tope es la restricción que de verdad manda al ampliar
+  # símbolos. Medido, cuántas señales rechazaría sobre esos 24 símbolos:
+  #
+  #   tope 2 -> 90% rechazadas     tope 5 -> 74%
+  #   tope 3 -> 85% rechazadas     tope 8 -> 60%
+  #
+  # Con 2% por operación, un tope bajo hace inútil ampliar el universo. La
+  # palanca real es el PAR: 0,5% por operación con tope 8 asume el mismo 4% de
+  # riesgo agregado y participa en cuatro veces más señales. Cambiar solo el tope
+  # sin tocar risk_per_trade sube el riesgo agregado; cambiar los dos a la vez
+  # lo mantiene. Es una decisión de postura de riesgo, no un ajuste técnico.
+  max_concurrent_positions: 8
+
+  # Techo de exposición: aunque el cálculo de riesgo permita más, nunca
+  # comprometer más de este porcentaje del capital en una sola posición.
+  #
+  # Este valor debe ser un FRENO DE EMERGENCIA, no la restricción que manda en
+  # el día a día. La aritmética importa y es fácil equivocarse:
+  #
+  #   tamaño por riesgo = (patrimonio × risk_per_trade) / (precio × distancia_stop)
+  #   tamaño por techo  = (patrimonio × max_position_size_pct) / precio
+  #
+  # El techo manda cuando  risk_per_trade / distancia_stop > max_position_size_pct.
+  # Con risk_per_trade = 2% y un techo del 25%, el techo mandaría siempre que la
+  # distancia del stop fuera menor al 8% — es decir, en TODOS los casos válidos,
+  # porque max_stop_distance_pct es justamente 8%. El resultado sería que el
+  # dimensionamiento por riesgo no serviría de nada: todas las posiciones
+  # saldrían del mismo tamaño sin importar dónde esté el stop.
+  #
+  # Con un techo del 50%, el freno solo actúa si el stop está a menos del 4%,
+  # que es el caso que de verdad hay que contener: un stop muy pegado inflando
+  # el tamaño hasta comprometer una parte desproporcionada del capital.
+  #
+  # ⚠️ CON risk_per_trade EN 0,5% ESTE TECHO YA NO ACTÚA NUNCA. La aritmética de
+  # arriba: manda cuando risk_per_trade / distancia_stop > este techo, o sea
+  # cuando el stop está a menos de 1% — y min_stop_distance_pct es 1,5%, así que
+  # es inalcanzable. Se deja el valor puesto a propósito: si algún día se vuelve
+  # a subir risk_per_trade, el techo recupera su función sin que nadie tenga que
+  # acordarse de reponerlo.
+  max_position_size_pct_of_equity: 0.50
+
+  # Mínimo de acciones para que valga la pena la comisión.
+  min_shares_per_order: 1
+
+
+limits:
+  # Los tres límites que, al tocarse, activan el MISMO estado "pausado_manual"
+  # que el comando /pausar. Nunca una máquina de estados paralela.
+  # Ver src/risk/risk_manager.py y docs/APPROVAL_FLOW_GUIDE.md.
+  max_daily_loss: 0.05     # -5% del capital en un día
+  max_monthly_loss: 0.15   # -15% del capital en el mes
+  max_drawdown: 0.20       # -20% desde el pico histórico de la cuenta
+
+  # OBLIGATORIO. Garantiza que el comportamiento tras tocar un límite sea
+  # idéntico al de /pausar (cancela órdenes working, bloquea /execute,
+  # mantiene el monitoreo de posiciones ya abiertas).
+  risk_limit_breach_uses_pausado_manual: true
+
+
+stacking:
+  # OBLIGATORIO. Nunca permitir una segunda entrada sobre un símbolo que ya
+  # tiene posición abierta.
+  #
+  # ¿Por qué? risk_per_trade (2%) está calculado para una entrada AISLADA.
+  # Dos entradas de 2% sobre el mismo símbolo no son "dos trades de 2%":
+  # son un solo trade de 4% con el mismo factor de riesgo subyacente
+  # (una mala noticia de NVDA mueve ambas posiciones en la misma dirección).
+  # Apilar rompería el límite de forma silenciosa.
+  prevent_position_stacking: true
+
+  # "Scaling in" (agregar deliberadamente a una posición ganadora) queda
+  # FUERA DEL ALCANCE de esta versión. Ver docs/ROADMAP.md, Fase 3.
+  allow_scaling_in: false
+
+
+stop_and_target:
+  # DECISIÓN DEL USUARIO: Claude propone los niveles de stop-loss y profit
+  # target en su respuesta JSON, y el bot los VALIDA contra estos límites
+  # duros antes de aceptarlos. Si un nivel propuesto no cumple, la
+  # recomendación se rechaza completa (nunca se "corrige" en silencio).
+  source: "claude_proposes_bot_validates"
+
+  # Distancia máxima admisible del stop respecto al precio de entrada.
+  # Un stop más lejano implicaría un tamaño de posición tan pequeño que el
+  # trade deja de tener sentido, o un riesgo por acción excesivo.
+  max_stop_distance_pct: 0.08
+
+  # Distancia mínima. Un stop demasiado pegado se ejecuta por ruido normal
+  # de mercado (NVDA se mueve >1% intradía con frecuencia).
+  min_stop_distance_pct: 0.015
+
+  # Relación riesgo/beneficio mínima: (target - entrada) / (entrada - stop).
+  #
+  # Estuvo en 1.5 con esta justificación: "con un win rate esperado de ~62%, un
+  # R:R de 1.5 deja margen amplio incluso si el win rate real cae al 45%". El
+  # 62% nunca se verificó, y medido resulta falso: sobre 24 símbolos, 10 años y
+  # 2.097 operaciones fuera de muestra, el win rate del filtro con R:B 1.5 es de
+  # 41-46%. El umbral de equilibrio con R:B 1.5 es exactamente 40%, así que la
+  # configuración operaba pegada a cero por diseño.
+  #
+  # Medido fuera de muestra (validación walk-forward, entreno 504 velas / prueba
+  # 126, con comisión, deslizamiento separado por punta, huecos de apertura, SIN
+  # tope de plazo, riesgo 0,5% por operación, escenario diferido de 60 pb).
+  # RECITADO el 07/10/2026, ver la nota de abajo:
+  #
+  #   R:B 1.5 ->   -442.515   41,4% acierto   2.129 oper
+  #   R:B 2.5 ->    +32.399   31,7% acierto   1.647 oper
+  #   R:B 4.0 ->   +863.260   25,3% acierto   1.292 oper
+  #   R:B 6.0 -> +1.580.700   20,1% acierto   1.127 oper
+  #
+  # LA TABLA ANTERIOR SE RETIRA PORQUE NO SE REPRODUCE. Decía +496.584 /
+  # +2.046.592 / +4.490.705 / +7.864.571, con conteos y aciertos (2.148 / 1.649 /
+  # 1.298 / 1.126 y 41,0 / 31,4 / 24,6 / 20,0 %) que la corrida nueva SÍ
+  # reproduce al 1%. Las mismas operaciones con distinto dinero: eso descarta los
+  # datos, los pliegues y el universo, y deja solo la aritmética por operación.
+  #
+  # El riesgo pasó de 0,02 a 0,005, lo que divide por cuatro — pero no explica ni
+  # el factor 5,2 del R:B 4.0 ni el cambio de SIGNO del R:B 1.5. Y `replay.py` no
+  # ha cambiado desde que se midió: 518d4df es el último commit que lo toca, y
+  # los defectos de `ParametrosReplay` son los mismos. La causa no está en el
+  # repositorio y no se ha identificado. No inventarle una.
+  #
+  # Lo que SÍ se sostiene es lo único que esta decisión necesita: la MONOTONÍA.
+  # El orden entre ratios es el mismo entonces y ahora, monótono en los 8 de 8
+  # escalones y en los dos escenarios de coste, y es el ORDEN —no el dólar— lo
+  # que justifica la elección.
+  #
+  # Se elige
+  # 4.0 y no 6.0 porque 6.0 exigiría subir también max_target_distance_pct por
+  # encima del 48% (6.0 x stop máximo del 8%), y porque 4.0 ya captura el 78% de
+  # la mejora disponible.
+  #
+  # CONTRAPARTIDA, que no es pequeña: el sostenimiento se alarga. La mediana pasa
+  # de 13 a 23 días, pero el p90 pasa de 41 a 122 días y el máximo a 615. Una de
+  # cada seis operaciones supera los tres meses, así que el bot sostendrá a
+  # través de reportes de resultados de forma rutinaria — exactamente el riesgo
+  # de hueco que el propio análisis cita para NO entrar antes de earnings. La
+  # peor operación medida perdió $94.312 con un presupuesto de riesgo de $20.000:
+  # un hueco de apertura salta el stop y el 2% deja de ser un límite duro.
+  min_risk_reward_ratio: 4.0
+
+  # Techo de ganancia esperada. Un target por encima de esto casi siempre
+  # significa que Claude está extrapolando de más.
+  #
+  # ACOPLADO a min_risk_reward_ratio: el target de una propuesta válida es
+  # ratio x distancia_stop, así que este tope debe ser >= ratio x
+  # max_stop_distance_pct o las entradas con el stop más ancho se rechazan
+  # SIEMPRE. Con ratio 4.0 y stop máximo 8% hacen falta 32%; con el 30% anterior
+  # los símbolos más volátiles quedaban excluidos en silencio, y el motivo del
+  # rechazo habría hablado del target, no del stop. Hay un test que verifica esta
+  # aritmética: test_el_tope_del_target_admite_el_ratio_con_el_stop_mas_ancho.
+  max_target_distance_pct: 0.35
+
+  # --- Niveles mecánicos (sin Claude) ---------------------------------------
+  # Los usa el panorama de cada 30 minutos para enseñar stop, target, tamaño y
+  # porcentajes sin gastar una llamada a la IA.
+  #
+  # Estos dos números NO son una elección nueva: son exactamente los que usó la
+  # validación walk-forward de 24 símbolos y 10 años cuyos resultados están
+  # citados arriba en min_risk_reward_ratio. Vivían solo dentro del simulador
+  # (src/backtest/replay.py, ParametrosReplay), así que producción no podía
+  # leerlos y el panorama habría tenido que re-derivarlos. Subirlos aquí deja un
+  # único punto de verdad; tests/test_panorama.py compara las dos
+  # implementaciones para que no se separen en silencio.
+  #
+  # El stop resultante se recorta SIEMPRE a la banda
+  # [min_stop_distance_pct, max_stop_distance_pct] de arriba, y el target se
+  # calcula sobre el riesgo ya recortado.
+  atr_stop_multiple: 2.0
+  atr_period: 14
+
+  # DE DÓNDE SALEN LOS NIVELES DE UNA ENTRADA NUEVA: "mecanicos" o "claude".
+  #
+  # "mecanicos" desde el 24/10/2026, por decisión del usuario. Claude sigue
+  # decidiendo QUÉ comprar; el stop y el target los pone la regla de arriba
+  # —2 x ATR, recortado a la banda, R:B 4.0—, que es lo que se validó en el
+  # estudio, el walk-forward, el libro sombra y los frenos.
+  #
+  # Medición que lo justifica (scripts/medir_stop_de_claude.py, 8 operables):
+  # en las 4 propuestas registradas Claude puso el stop a ~0,85 ATR (2,0-2,4%
+  # del precio), DENTRO del rango diario normal, con el R:B pegado al mínimo.
+  # Simulado:
+  #
+  #                  acierto  esperanza   huecos   caída a mercado
+  #   2,0 ATR         27,6%   +0,318 R       7          15,2%
+  #   0,85 ATR        24,6%   +0,117 R      38          21,1%   <- salta el
+  #                                                               freno del 20%
+  #
+  # Dos tercios menos de ventaja por operación, cinco veces más huecos que
+  # saltan el stop, y una caída que haría saltar max_drawdown en la trayectoria
+  # normal. El P&L total salía parecido solo porque los stops cortos producen
+  # 2,8 veces más operaciones, y en produccion la frecuencia la ponen las
+  # aprobaciones de Claude, no la longitud del stop.
+  #
+  # Los niveles que Claude propone se siguen REGISTRANDO en la bitácora
+  # (stop_claude, target_claude): la barra pareada de §6 de CLAUDE.md los
+  # necesita para juzgarlos algún día. "claude" restaura el comportamiento
+  # anterior; cualquier otro valor se trata como "mecanicos", porque lo
+  # desconocido falla hacia lo validado.
+  niveles_de_entrada: mecanicos
+
+
+panorama:
+  # El panorama mecánico es gratis: confluencia, ATR, niveles, tamaño y
+  # porcentajes salen de velas diarias ya cacheadas y del precio de IB, sin
+  # ninguna llamada a Claude. Por eso puede correr cada 30 minutos.
+  #
+  # ADVERTENCIA sobre la cadencia: la señal se calcula sobre velas DIARIAS. Entre
+  # las 09:30 y las 16:00 la confluencia casi no cambia, así que lo que de verdad
+  # se mueve cada 30 minutos son las cifras dependientes del precio (USD al stop,
+  # % al target, tamaño). Cambiar a velas horarias para "refrescar la señal"
+  # invalidaría todo el estudio walk-forward, que se midió sobre velas diarias.
+  enabled: true
+
+  # Cuándo hablar. El bot calcula el panorama en cada ciclo pero solo manda
+  # mensaje si algo DISCRETO cambió (ver FilaPanorama.clave_de_cambio): calificar
+  # o dejar de calificar, cambiar de tramo, entrar o salir de halt, abrirse una
+  # posición, o que el riesgo empiece a bloquear.
+  #
+  # El precio queda fuera de esa comparación a propósito. Incluirlo convertiría
+  # "aviso cuando cambie algo" en 13 mensajes al día x 5 días = 65 por semana, y
+  # el modo en que este sistema falla no es quedarse corto de avisos: es que el
+  # usuario deje de leerlos.
+  send_only_on_change: true
+
+  # Fracción del recorrido stop->target que cuenta como "junto a" un nivel.
+  # Ancho a propósito: el aviso tiene que llegar con margen de reaccionar, no
+  # cuando la orden GTC ya se ejecutó.
+  zone_margin: 0.15
+
+  # Cuánto hay que rebasar una frontera para cambiar de tramo. Solo dificulta
+  # SALIR del tramo en que ya se estaba, nunca entrar: acercarse al stop se
+  # detecta a la primera.
+  zone_hysteresis: 0.03
+
+  # Cuántos candidatos se listan en el mensaje. Con 16 símbolos y tope de 8
+  # posiciones, enseñar los 16 sería una pared de texto.
+  max_candidates_shown: 6
+
+  # Suelo de cadencia: mínimo de minutos entre dos envíos.
+  #
+  # HISTORIA, porque explica el valor. El 29/09/2026, primer día completo del
+  # panorama, 10 de 13 pasadas acabaron enviando. Se puso un suelo de 90 minutos
+  # como red mientras se diagnosticaba. La causa resultó ser un defecto de coma
+  # flotante en el validador de niveles (ver docs/ROADMAP.md), ya corregido.
+  #
+  # MEDIDO el 01/10/2026, ya con el arreglo: 13 pasadas, 5 cambios, y los 5 eran
+  # legítimos — la limpieza del estado viejo, un cambio real de confluencia, y la
+  # apertura de posiciones en MSFT y NVDA. Ni un artefacto.
+  #
+  # 45 minutos y no 90 porque las pasadas van cada 30: un suelo de 45 frena
+  # exactamente el segundo aviso de DOS PASADAS CONSECUTIVAS, que es la firma
+  # del parpadeo, y deja pasar cualquier cambio espaciado una hora o más. Los 90
+  # frenaban cambios legítimos: el 01/10 retrasaron dos pasadas el aviso de que
+  # se habían abierto dos posiciones, que era el mensaje más importante del día.
+  #
+  # DOS EXENCIONES, y ninguna es de comodidad:
+  #   · una posición abierta en el stop o junto a él — retrasar ese aviso cuesta
+  #     dinero;
+  #   · un cambio de cartera, abrir o cerrar — es el hecho más importante que el
+  #     panorama puede reportar, y fue justo el que los 90 minutos retrasaron.
+  #
+  # El suelo protege de la molestia, nunca de la pérdida.
+  min_minutes_between_sends: 45
+
+
+dolor_esperado:
+  # Las cifras de dolor que la estrategia produce de NORMAL, para que el reporte
+  # pueda decir si el dolor actual está dentro del sobre.
+  #
+  # POR QUÉ EXISTE. Con ratio 4:1 la tasa de acierto medida es del 27,6%: casi
+  # tres de cada cuatro operaciones pierden, así que las rachas largas son el
+  # comportamiento normal del sistema. El modo en que esto falla no es técnico:
+  # es apagar el bot después de siete pérdidas que estaban dentro de lo
+  # esperado, justo antes de la operación que las paga.
+  #
+  # RE-MEDIDO el 28/10/2026 (M-67) con scripts/medir_dolor_esperado.py, que desde
+  # ese día toma sus parámetros de `parametros_de_produccion` CON modelo de
+  # llenado: 24 símbolos, 10 años, evaluación diaria, escenario diferido.
+  # Reproduce exacto la referencia del estudio (1.251 operaciones, +$2.012.026;
+  # CLAUDE.md §4). Elegida por el usuario frente a "los 8 operables con cadencia
+  # real" (322 operaciones, p95 10, máx 28, sequía 717 días): con casi cuatro
+  # veces más datos y un sobre más ANCHO, que es el lado seguro de un sobre que
+  # existe para que no se apague el bot en una racha normal.
+  #
+  # LAS CIFRAS DEL 03/10 (25,2%, p50 2, p95 18, máx 64, sequía 1.632 días) medían
+  # un simulador anterior al 13/10, que fijaba los niveles sobre el precio pagado
+  # en vez de sobre la referencia, como producción. Confirmado corriendo el
+  # código del 05/10: reproduce el 25,1%, el 64 y los 1.632 días exactos; el
+  # p95 de 18 no lo reproduce ni ese código (da 15).
+  #
+  # NO ES UN PRONÓSTICO. Esas 1.251 operaciones corrieron sin tope de posiciones
+  # y en 24 símbolos; esta cuenta opera 8 con tope, dos ciclos y aprobación
+  # manual. Son poblaciones distintas, así que esto vale como orden de magnitud
+  # de lo normal. El mensaje lo dice.
+  #
+  # Al cambiar el ratio, el universo, el tope o el simulador, estas cifras dejan
+  # de aplicar y hay que volver a medirlas. Sin valores por omisión: si falta una
+  # clave, el bot no arranca (M-67).
+  win_rate_esperado: 0.276
+  racha_perdedora_p50: 3
+  racha_perdedora_p95: 14
+  racha_perdedora_maxima: 65
+
+  # Días naturales sin un máximo nuevo de equidad. 844 son 2,3 años: del
+  # 11/11/2021 al 04/03/2024. Es la cifra que de verdad rompe a la gente — una
+  # caída que se recupera en un mes se tolera, la misma estancada años no.
+  sequia_maxima_dias: 844
+
+  # Operaciones cerradas mínimas antes de comparar. Una racha de dos sobre una
+  # muestra de dos no informa de nada, y presentarla como veredicto sería peor
+  # que no decir nada.
+  minimo_operaciones_para_comparar: 10
+
+  # De dónde salen las cifras de arriba. El reporte las cita junto al sobre, y
+  # el script las imprime en el mismo bloque: se copian con ellas o se quedan
+  # viejas. Escritas a mano en el código, el mensaje siguió diciendo "1.342
+  # operaciones con la entrada regalada" después de re-medir (M-67).
+  operaciones_de_referencia: 1251
+  poblacion_de_referencia: "24 símbolos, evaluación diaria, sin tope de posiciones, con modelo de llenado"
+
+  # --- El supuesto de coste que sostiene el número del estudio ---------------
+  # Deslizamiento de entrada que asumió la validación walk-forward en su
+  # escenario "diferido", que es el que vive esta cuenta. El +863.260 recitado
+  # el 07/10/2026 depende de este supuesto: si el deslizamiento real es mayor,
+  # ese número es optimista. (Antes aquí se citaba el +4.490.705, retirado por
+  # no reproducible; el detalle está arriba, en min_risk_reward_ratio.)
+  #
+  # EN FRACCIÓN, como el resto de los porcentajes de esta configuración
+  # (risk_per_trade, min_stop_distance_pct...). La bitácora guarda `slippage_pct`
+  # en PORCENTAJE —`order_executor.py` lo multiplica por 100— así que la
+  # comparación convierte en un único sitio y hay un test que fija las unidades.
+  # Dos unidades para la misma cantidad es de las cosas que se equivocan en
+  # silencio.
+  #
+  # Coincide en valor con `entry_limit_slippage_delayed_pct` de config.yaml, y
+  # resulta que esa coincidencia NO es casual: el bot entra con una orden LÍMITE
+  # en `precio_referencia × (1 + margen)`, y una límite se ejecuta a su precio o
+  # mejor. O sea que el margen del límite es un TOPE DURO del deslizamiento
+  # realizado, no un supuesto que la realidad pueda rebasar.
+  #
+  # Consecuencia, re-medida el 28/10/2026 (M-68): la estrategia cruza a negativo
+  # en 186 puntos básicos de deslizamiento y el tope son 60, así que el
+  # deslizamiento POR SÍ SOLO no puede llevarla a pérdidas. (El 05/10 decía 80,
+  # con un simulador anterior al 13/10 que además cobraba en cada stop el
+  # deslizamiento de entrada.) Si el informe ve una cifra por
+  # encima del tope, es un defecto —una orden a mercado colada, un fill parcial
+  # mal promediado— no un problema de mercado.
+  #
+  # DONDE SÍ ESTÁ EL COSTE DEL DATO DIFERIDO: en las entradas que NO SE LLENAN.
+  # Si el precio corre más que el margen durante los ~15 minutos de retraso, la
+  # orden TIF=DAY expira. Medido: le pasa al 36,4% de las recomendaciones del
+  # lunes. Eso lo mide el libro sombra, que modela el límite; este bloque no.
+  deslizamiento_supuesto_pct: 0.006
+
+  # Deslizamiento al que la estrategia cruza a cero, medido con
+  # scripts/medir_sensibilidad_deslizamiento.py sobre 24 símbolos y 10 años,
+  # con `parametros_de_produccion` y cada entrada llenando en su límite (margen
+  # = deslizamiento: el peor caso si el margen fuera ese). Ningún código lo lee:
+  # solo la prueba del tope, que exige que esté por encima de él (el comentario
+  # anterior decía que lo usaba el informe, y no). Hoy son 126 puntos básicos de
+  # margen (186 contra 60); el 05/10 decía 20, con el simulador anterior al
+  # 13/10 (M-68). El script imprime esta línea lista para copiar.
+  deslizamiento_equilibrio_pct: 0.0186
+
+  # Entradas mínimas antes de comparar el deslizamiento. Con dos, la media es
+  # ruido: una sola ejecución mala la duplicaría.
+  minimo_entradas_para_calibrar: 10
+
+
+libro_sombra:
+  # Registra, sin ejecutar nada, qué habría hecho el camino mecánico con cada
+  # señal: dónde habría puesto el límite, si se habría llenado, y qué la habría
+  # cerrado. Coste cero — todo sale de velas que el panorama ya descarga.
+  #
+  # POR QUÉ EXISTE. Cada recomendación que caduca sin respuesta es muestra que
+  # se pierde para siempre, y las otras dos fuentes están sesgadas: el backtest
+  # está contaminado porque el ratio 4.0 se eligió mirando los mismos datos con
+  # que se midió, y la cuenta de papel solo registra lo que el usuario aprueba,
+  # así que su resultado depende de si estaba despierto. El libro registra TODAS
+  # las señales, hacia adelante, sin que la disponibilidad de nadie lo sesgue.
+  enabled: true
+
+  # Plazo máximo en sesiones antes de cerrar por tiempo.
+  #
+  # 250 y no 60 porque la validación walk-forward con R:B 4.0 midió un p90 de
+  # sostenimiento de 122 días y un máximo de 615. Un plazo corto cerraría por
+  # tiempo justo las operaciones que el estudio dejó correr, y el libro dejaría
+  # de ser comparable con el +863.260 que es toda su referencia.
+  max_holding_sessions: 250
+
+  # Ventana de histórico que pide el libro, DISTINTA de la del panorama.
+  #
+  # El panorama usa la declarada por símbolo: 6 meses, ~126 velas diarias, que
+  # es lo que el analizador necesita. Pero una operación de más de 126 sesiones
+  # pierde su vela de entrada de esa ventana y entonces NO SE PUEDE RESOLVER
+  # NUNCA: queda abierta para siempre.
+  #
+  # Con p90 de 122 sesiones, eso dejaría sin resolver ~10% de las operaciones —
+  # y con ratio 4:1 las largas son desproporcionadamente las GANADORAS, porque
+  # llegar al target tarda más que saltar el stop. Sería un sesgo que subestima
+  # la estrategia de forma sistemática, justo en lo que más importa.
+  #
+  # 2 años son ~504 velas: cubren el plazo máximo de 250 sesiones con holgura.
+  # Cuesta una petición histórica más por símbolo cada 4 horas (la clave de
+  # caché incluye la duración), muy dentro del límite de IB de 60 cada 10 min.
+  history_duration: "2 Y"
+
+
+recommendations:
+  # Vida útil de una recomendación pendiente de /execute.
+  # Pasado este tiempo, /execute se rechaza: el precio de referencia ya no
+  # es confiable y el cálculo de tamaño quedaría desactualizado.
+  #
+  # Este es el valor GENERAL. Los ciclos que necesitan otro lo declaran abajo.
+  recommendation_validity_hours: 2
+
+  # Vigencia por ciclo. Los ciclos no se parecen en nada y medirlo lo confirmó.
+  #
+  # Medición del 28/09/2026 sobre 16 símbolos y 2 años de velas horarias, con el
+  # margen del límite de entrada en 0,6% (entry_limit_slippage_delayed_pct).
+  # "No llena" = el precio subió más que el margen y la orden límite no se
+  # ejecuta; una bajada llena mejor, así que solo cuentan las subidas.
+  #
+  #   LUNES (ref = cierre del viernes, porque 08:20 es pre-market):
+  #     2h -> vence 10:20 NY   no llena 36,4%
+  #     4h -> vence 12:20 NY   no llena 37,5%     coste: 1,1 pp
+  #
+  #   VIERNES (ref = precio de las 15:00, cierre a las 16:00):
+  #     2h -> vence al cierre        no llena  6,8%
+  #     4h -> apertura del lunes     no llena 26,1%    coste: 19,3 pp
+  #
+  # El lunes es barato de alargar porque el hueco de apertura ya cae dentro de
+  # las dos primeras horas; de ahí en adelante solo se añade deriva intradía. El
+  # viernes es caro porque el mercado cierra a los 60 minutos: una ventana más
+  # larga no compra tiempo de aprobación y sí hace que la orden se ejecute
+  # contra la apertura del lunes.
+  #
+  # El motivo del cambio es humano, no técnico: el ciclo del lunes corre a las
+  # 08:20 NY, que son las 06:20 en la zona del usuario, así que con 2 horas la ventana
+  # entera caía de madrugada. La recomendación del 28/09 (NVDA, 1058 acciones)
+  # caducó sin respuesta por eso.
+  recommendation_validity_hours_por_ciclo:
+    lunes_premarket: 4
+
+  # Throttle de /reanalizar por símbolo. Evita quemar presupuesto de Claude
+  # API a base de reintentos manuales impacientes.
+  reanalyze_throttle_minutes: 5
+
+  # Cuánto se conserva una recomendación YA vencida antes de borrarla.
+  # No es tiempo de vigencia extra: vencida sigue siendo irrechazable por
+  # /execute desde la primera hora. Se guarda solo para que el rechazo pueda
+  # explicarse ("se generó hace 3 h, referencia $246.95, ahora $241.10") en vez
+  # de degradarse a "no hay ninguna recomendación pendiente".
+  # Pasado este plazo esa comparación ya no informa de nada y el registro solo
+  # ensucia /estado: el 26/09/2026 seguía visible una de TTWO del 17/08.
+  expired_recommendation_retention_hours: 24
+
+
+order_execution:
+  # CIRCUIT BREAKER de fallos de ENTRADA.
+  # Si la orden de entrada falla (margen insuficiente, rechazo de IB, error de
+  # conexión), se reintenta hasta este número de veces y luego se detiene.
+  # Consecuencia de un fallo de entrada: NO hay capital expuesto. Por eso los
+  # reintentos son conservadores.
+  order_executor_max_consecutive_failures: 3
+  order_executor_retry_interval_seconds: 15
+
+  # ¿Se permite ENVIAR una orden real cuando el precio de mercado NO es en vivo
+  # (diferido, congelado, o tipo no informado por IB)?
+  #
+  # Por omisión NO. La razón es aritmética, no ideológica: el dato diferido de
+  # IB llega con ~15 minutos de retraso y el margen de la orden límite es del
+  # 0,3 % (`entry_limit_slippage_pct`). NVDA se mueve más de 0,3 % en 15 minutos
+  # con frecuencia, así que el límite sale mal puesto: o no se llena, o se paga
+  # de más sin enterarse.
+  #
+  # Ojo con el modo en que esto se descubrió: el ciclo de análisis SÍ produce
+  # recomendaciones sin precio en vivo, porque los indicadores técnicos se
+  # calculan con datos HISTÓRICOS, que sí llegan. Los niveles quedan anclados al
+  # cierre anterior. Para un símbolo de solo sugerencia da igual —lo coloca una
+  # persona, con el precio delante— pero para uno ejecutable por API no.
+  #
+  # La salida correcta NO es poner esto en true, es contratar la suscripción de
+  # datos de mercado en IB.
+  #
+  # ⚠️ EXCEPCIÓN TEMPORAL ACTIVA — decisión del usuario, 17/08/2026
+  # ------------------------------------------------------------------
+  # Está en `true` a propósito y con un objetivo acotado: conseguir un fill en
+  # PAPER para verificar por fin el vínculo OCA, que lleva semanas sin poder
+  # probarse porque el bot nunca ha llegado a llenar una entrada. No se puede
+  # validar la mecánica de protección sin una posición real que proteger.
+  #
+  # Condiciones bajo las que se aceptó:
+  #   1. Solo cuenta paper.
+  #   2. Cada entrada ejecutada con precio no en vivo queda marcada en la
+  #      bitácora con la procedencia y la antigüedad del precio
+  #      (`precio_en_vivo: false`, `excluir_de_metricas: true`), para que el
+  #      informe de rendimiento pueda separarlas y la validación de 30 días no
+  #      quede contaminada.
+  #   3. El margen de la orden límite se amplía automáticamente mientras el
+  #      dato sea diferido (`entry_limit_slippage_delayed_pct`), en vez de
+  #      subirlo de forma permanente.
+  #
+  # CÓMO SE REVIERTE, antes de operar con dinero real:
+  #   · volver a `false` aquí,
+  #   · resolver el dato en vivo (suscripción de datos de mercado en IB),
+  #   · descartar de las métricas las operaciones marcadas.
+  allow_execution_with_delayed_price: true
+
+
+protection_orders:
+  # ESCENARIO DE MÁXIMO RIESGO DEL SISTEMA:
+  # la entrada SÍ se ejecutó (hay capital expuesto) pero la colocación de las
+  # órdenes de protección FALLÓ. La posición está viva y sin red de seguridad.
+  #
+  # Esta lógica es SEPARADA del circuit breaker de arriba, a propósito: las
+  # consecuencias son completamente distintas y por eso los reintentos aquí
+  # son más agresivos y frecuentes.
+  protection_order_retry_max_attempts: 5
+  protection_order_retry_interval_seconds: 5
+
+  # CONFIRMADO POR EL USUARIO: si tras agotar los reintentos la protección
+  # sigue sin colocarse, el bot CIERRA la posición con una orden de mercado.
+  #
+  # Trade-off aceptado explícitamente: esto puede cerrar una posición buena
+  # por un error transitorio de la API de IB. Se prefiere ese costo sobre
+  # dejar capital real expuesto sin stop-loss por tiempo indefinido.
+  auto_close_position_if_protection_fails: true
+
+  # Mientras la posición esté desprotegida, alertar por Telegram cada N
+  # minutos (no una sola vez) hasta resolverse.
+  unprotected_position_alert_interval_minutes: 2
+
+
+pdt:
+  # Pattern Day Trader: la SEC limita a 3 day trades en 5 días hábiles
+  # rodantes para cuentas de margen con menos de $25,000 USD.
+  #
+  # Este bot es de SWING trading (posiciones de varios días), así que en
+  # operación normal nunca debería acercarse al límite. El checker existe
+  # como red de seguridad por si un stop-loss se ejecuta el mismo día de la
+  # entrada, lo que SÍ cuenta como day trade.
+  equity_threshold_usd: 25000
+  max_day_trades_in_window: 3
+  rolling_window_business_days: 5
+
+  # DOBLE CAPA:
+  #  capa 1 = contador propio del bot, basado en el trade_journal
+  #  capa 2 = valor reportado por IB (DayTradesRemaining)
+  # Si cualquiera de las dos dice que no se puede, no se puede.
+  use_ib_reported_counter: true
+  use_internal_counter: true
+
+  # Margen de seguridad: bloquear al llegar a este número, sin esperar al 3.
+  block_at_day_trades: 2
+
+
+psychology:
+  # Límites de frecuencia. El swing trading pierde su ventaja cuando se
+  # convierte en sobretrading disfrazado.
+  max_trades_per_day: 2
+  max_trades_per_week: 5
+
+  # Bloqueo tras una pérdida: evita el "revenge trading" (querer recuperar
+  # de inmediato lo perdido, típicamente con peor criterio).
+  block_minutes_after_loss: 120
+
+  # Bloqueo tras una ganancia: evita el exceso de confianza inmediato.
+  block_minutes_after_win: 60
+
+  # Detección de FOMO: si el precio ya subió mucho respecto al cierre previo,
+  # entrar ahí es perseguir el movimiento, no anticiparlo.
+  fomo_price_surge_pct: 5.0
+  fomo_volume_spike_multiplier: 3.0
+
+  # Racha de pérdidas consecutivas que dispara una alerta de revisión.
+  consecutive_losses_alert: 3
+
+
+correlation:
+  # Si dos símbolos se mueven muy juntos, tener posición en los dos no es
+  # diversificar: es duplicar la misma apuesta. Nació con NVDA y TTWO; desde el
+  # 05/10/2026 los 8 operables son uno por sector y ningún par pasa el 0,70
+  # (CLAUDE.md §3), así que hoy casi no muerde.
+  lookback_days: 60
+  high_correlation_threshold: 0.70
+  # Con correlación alta y posición ya abierta en el otro símbolo, reducir
+  # el tamaño de la nueva entrada por este factor.
+  size_reduction_factor_when_correlated: 0.5
+
+# ============================================================================
+# LIBRO SOMBRA — VARIANTE CON FILTRO DE RÉGIMEN Y ENFRIAMIENTO
+# ============================================================================
+libro_sombra_variante:
+  # Registra, en paralelo al libro base y sin ejecutar nada, qué habría hecho
+  # el camino mecánico CON el filtro candidato. Archivo propio.
+  #
+  # POR QUÉ EXISTE. El 06 y 07/10/2026 se midieron el filtro de régimen y el
+  # enfriamiento tras stop sobre 24 símbolos y 10 años. De todo lo probado,
+  # sobrevivió una sola cosa: la combinación de los dos, con el enfriamiento
+  # entre 14 y 19 sesiones, mejorando FUERA de la banda del azar en los seis
+  # plazos contiguos dos medidas — dólares de la peor racha (362.788 -> ~199.000)
+  # y racha por operación (4,75% -> 3,25%).
+  #
+  # Pero se miraron MÁS DE VEINTE CELDAS en los mismos diez años. Aunque la
+  # región sea real, el punto elegido de ella está elegido mirando el resultado.
+  # La única validación honesta que queda es hacia adelante, con datos que
+  # todavía no existen. Eso es esto.
+  enabled: true
+
+  # ⚠️ ESTOS DOS NÚMEROS ESTÁN CONGELADOS. Se eligieron el 07/10/2026 ANTES de
+  # escribir el código, y cambiarlos invalida la medición entera: el valor de
+  # una prueba hacia adelante es que la regla se fijó antes de ver el
+  # resultado. Si aparece la tentación de "probar también el 15 o el 17", esa
+  # es exactamente la señal de que se está repitiendo el error.
+  #
+  # Si alguna vez hay motivo para cambiarlos, lo correcto es ARRANCAR OTRA
+  # VARIANTE con su propio archivo, no editar esta: mezclar dos reglas en una
+  # serie deja una muestra que no mide ninguna de las dos.
+
+  # Sesiones de la media móvil del índice. El régimen es alcista cuando el
+  # cierre del índice supera a su media. Elegida a priori, fuera de los datos
+  # de validación, por ser la regla documentada más antigua y de un solo
+  # parámetro.
+  regimen_ventana_sesiones: 50
+
+  # Sesiones que un símbolo queda bloqueado tras salir por STOP. Solo tras
+  # stop, nunca tras target: salir por target es la hipótesis confirmándose, y
+  # bloquear después de acertar sería otra regla.
+  #
+  # ELEGIDO el 07/10/2026 y CONGELADO antes de escribir el código. La razón de
+  # entonces: el 16 era el centro de la "meseta 14-19", y el usuario lo prefirió
+  # al 17 por comprar un agujero menor en dinero (-199.352 contra -264.833).
+  #
+  # ESA MESETA NO EXISTE. Al releer el 13/10/2026, con el dimensionado alineado
+  # al techo de riesgo y con el veredicto INDISTINGUIBLE separado de NO PASA:
+  # de los plazos 13 a 20 combinados con la media de 50, solo 16, 18 y 19 salen
+  # del ruido, no son contiguos -hay hueco en el 17- y los "bordes duros" de 13
+  # y 20 eran INDISTINGUIBLE, o sea el mismo ruido que el resto.
+  #
+  # El 16 SE QUEDA porque sigue dando PASA y porque elegir otro con la tabla
+  # nueva delante sería el error que la congelación existe para impedir. El 18
+  # tiene mejores números en las cinco medidas; eso NO es razón para cambiarlo,
+  # es la celda bonita de la tabla nueva.
+  #
+  # Lo que de verdad quedó medido no es el plazo, es la combinación: el
+  # enfriamiento SOLO daña en 6 de 8 plazos; con el régimen delante daña en 0 de
+  # 8. Ver CLAUDE.md, sección 6.
+  enfriamiento_sesiones: 16
+
+  # Símbolo del índice que mide el régimen. NO es operable y no está en
+  # symbols_config.yaml: entra por `permitir_no_declarado`, igual que los
+  # símbolos que salieron del universo con operaciones vivas.
+  #
+  # Es exógeno al universo a propósito: usar la amplitud de los propios 8
+  # símbolos haría que la medición se mordiera la cola. Y hace doble servicio,
+  # porque su calendario de sesiones es el que cuenta el enfriamiento —16 días
+  # naturales serían unas 11 sesiones, que es otra regla.
+  indice: "SPY"

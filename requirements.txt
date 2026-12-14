@@ -1,0 +1,66 @@
+# ==============================================================================
+# Dependencias del bot de swing trading NVDA + TTWO
+# ==============================================================================
+# REGLA CRÍTICA: todas las versiones van fijadas con "==" (nunca rangos como
+# ">=" ni versiones sin especificar).
+#
+# ¿Por qué? Este sistema maneja dinero real. Una actualización silenciosa de
+# una librería (por ejemplo, un cambio en cómo ib-insync construye una orden
+# bracket) podría cambiar el comportamiento de ejecución sin que nadie lo note
+# hasta que ya haya capital expuesto de forma incorrecta.
+#
+# Para actualizar una dependencia: hacerlo a propósito, una a la vez, y volver
+# a correr la suite completa de tests antes de desplegar.
+# ==============================================================================
+
+# --- Broker / conexión con Interactive Brokers ---------------------------------
+ib-insync==0.9.86
+eventkit==1.0.3
+nest-asyncio==1.6.0
+
+# --- Inteligencia artificial (análisis) ----------------------------------------
+anthropic==0.69.0
+
+# --- Noticias de mercado --------------------------------------------------------
+finnhub-python==2.4.24
+
+# --- Notificaciones / comandos interactivos -------------------------------------
+# Se usa la API HTTP de Telegram directamente con 'requests', NO la librería
+# python-telegram-bot.
+#
+# Motivo técnico: python-telegram-bot v21 está construido sobre asyncio y quiere
+# ser dueño del bucle de eventos. ib-insync TAMBIÉN quiere ser dueño del bucle de
+# eventos (lo necesita para procesar los avisos de fill de las órdenes). Hacerlos
+# convivir exige parches de nest_asyncio y hilos cruzados, y un fallo ahí
+# significa que el bot deja de enterarse de que una orden se ejecutó.
+#
+# El diseño elegido evita el problema: ib-insync corre en el hilo principal, y
+# un hilo secundario hace long-polling HTTP a Telegram y encola los comandos.
+# Toda la lógica de trading se ejecuta en el hilo principal.
+
+# --- Cálculo de indicadores técnicos ---------------------------------------------
+# Los indicadores (RSI, SMA, MACD, Bollinger) se implementan a mano sobre
+# pandas/numpy en analysis/technical.py, en vez de usar TA-Lib, porque TA-Lib
+# requiere compilar una librería en C y eso complica el despliegue en el droplet.
+pandas==2.2.3
+numpy==2.1.3
+
+# --- Configuración y utilidades ---------------------------------------------------
+PyYAML==6.0.2
+python-dotenv==1.0.1
+requests==2.32.3
+
+# Nota: tampoco se usa APScheduler, por la misma razón de arriba. Sus jobs se
+# ejecutarían en hilos propios y tocarían ib-insync desde fuera del hilo dueño
+# del bucle de eventos. El planificador del bot es un chequeo en línea dentro
+# del bucle principal (src/main.py), calculado en zona horaria de mercado.
+
+# tzdata: necesario para que zoneinfo tenga la base de datos de zonas horarias
+# actualizada (horario de verano de New York, UTC-6 fijo de la zona del usuario).
+tzdata==2025.1
+
+# --- Testing -----------------------------------------------------------------------
+pytest==8.3.4
+pytest-asyncio==0.25.2
+pytest-mock==3.14.0
+freezegun==1.5.1
