@@ -2,6 +2,8 @@
 
 *[Versión en español](README.es.md)*
 
+[![tests](https://github.com/Jhonhu/trading-bot/actions/workflows/tests.yml/badge.svg)](https://github.com/Jhonhu/trading-bot/actions/workflows/tests.yml)
+
 A long-only swing trading bot that runs 24/7 against an **Interactive Brokers
 paper account**. It scans a fixed universe of US stocks on daily candles, asks
 Claude (Anthropic's LLM) for a go/no-go on the setups that qualify, sizes the

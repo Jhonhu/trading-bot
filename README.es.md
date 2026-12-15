@@ -2,6 +2,8 @@
 
 *[English version](README.md)*
 
+[![tests](https://github.com/Jhonhu/trading-bot/actions/workflows/tests.yml/badge.svg)](https://github.com/Jhonhu/trading-bot/actions/workflows/tests.yml)
+
 Bot de swing trading, solo en largo, que corre 24/7 contra una **cuenta de
 papel de Interactive Brokers**. Revisa un universo fijo de acciones de EE. UU.
 en velas diarias, le pide a Claude (el LLM de Anthropic) un sí o un no sobre las

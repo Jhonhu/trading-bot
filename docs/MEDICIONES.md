@@ -3794,9 +3794,12 @@ es parte del valor.
 entra nada sin versionar ni ignorado), aplica `REEMPLAZOS` en orden (lo
 específico antes que lo general), escanea con `PATRONES_SENSIBLES` y una regla
 de cuentas con forma real fuera de la lista de ficticias, y solo si sale limpio
-escribe `..\trading-bot-vitrina\` con `git init` y un commit. Sobrescribe una
-vitrina anterior solo si su único autor es el noreply; nunca escribe dentro del
-repo privado. La zona `America/…` de la ciudad pasa a `Etc/GMT+6`: mismo
+escribe `..\trading-bot-vitrina\` con `git init` y un commit. Una vitrina
+anterior (todos sus commits del noreply) recibe su árbol nuevo como un commit
+ENCIMA de su historia, para que el repo ya publicado reciba un push normal y
+nunca uno forzado; sin cambios no comitea. Cualquier otra carpeta se rechaza, y
+nunca escribe dentro del repo privado (2 pruebas más, 1676; mutantes "reinicia
+la historia" y "commit vacío" mueren). La zona `America/…` de la ciudad pasa a `Etc/GMT+6`: mismo
 desplazamiento fijo, las pruebas de zona horaria miden lo mismo.
 
 **Excluidos** (la razón vive en `EXCLUIDOS`): `RESUMEN_SESION.md` (histórico
@@ -3827,6 +3830,7 @@ vitrina.
 
 **Fase 2 (aprobada el 14/12/2026):** `README.md` (inglés, para reclutadores),
 `README.es.md` y `LICENSE` (MIT) viven en el repo privado, así el exportador
-los regenera siempre y pasan por el mismo escáner. Sin badge de Actions: el
-proyecto no tiene flujo de CI. `gh repo create --public` y el push, solo con
+los regenera siempre y pasan por el mismo escáner. Después se añadió
+`.github/workflows/tests.yml` (pytest en 3.12 y 3.13, solo en `main`, sin
+secretos) con su badge en los dos README. `gh repo create --public` y el push, solo con
 el OK explícito del usuario tras leer el README.
